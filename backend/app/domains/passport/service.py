@@ -132,8 +132,10 @@ def _audit(
 
 
 async def _facility_access(db: AsyncSession, actor: Actor, patient_id: uuid.UUID) -> PassportAccess:
-    """A facility admin reads through the newest share to a facility they manage."""
-    managed = select(Facility.id).where(Facility.claimed_by == actor.user_id)
+    """A facility admin reads through the newest share to a facility they manage, if the facility is still verified"""
+    managed = select(Facility.id).where(
+        Facility.claimed_by == actor.user_id,
+        Facility.verification_status == VerificationStatus.VERIFIED)
     shares = list(
         await db.scalars(
             select(PassportShare)
@@ -597,6 +599,7 @@ async def received_shares(db: AsyncSession, actor: Actor) -> list[ReceivedShareR
         .join(Facility, Facility.id == PassportShare.facility_id)
         .where(
             Facility.claimed_by == actor.user_id,
+            Facility.verification_status == VerificationStatus.VERIFIED,
             PassportShare.revoked_at.is_(None),
             PassportShare.expires_at > now,
         )
