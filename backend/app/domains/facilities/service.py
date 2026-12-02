@@ -205,6 +205,9 @@ async def update_facility(
         if field == "address" and value != facility.address:
             facility.location_verified = False
 
+        if field in ("name", "phone_number") and value != getattr(facility, field):
+            facility.verification_status = VerificationStatus.PENDING
+
         setattr(facility, field, value)
 
     if latitude is not None and longitude is not None:
