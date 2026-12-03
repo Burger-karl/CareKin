@@ -27,7 +27,9 @@ export function PayPanel({ booking }: { booking: Booking }) {
         // let the return page ask the (mock) gateway, which reports the payment as paid.
         if (new URL(c.authorization_url).hostname.endsWith(".invalid")) {
           toast.message("Test mode: no real checkout, so the payment is simulated.");
-          router.push(`/payments/return?booking=${booking.id}`);
+          router.push(
+            `/payments/return?booking=${booking.id}&reference=${encodeURIComponent(c.payment.reference)}`,
+          );
         } else {
           window.location.assign(c.authorization_url);
         }
