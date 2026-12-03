@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from fastapi import Request
 from redis.asyncio import Redis
@@ -32,7 +32,13 @@ from app.core.exceptions import (
     UnauthorizedError,
 )
 from app.core.permissions import UserRole
-from app.core.security import create_access_token, generate_refresh_token, hash_token, utcnow
+from app.core.security import (
+    create_access_token,
+    generate_refresh_token,
+    hash_token,
+    successor_refresh_token,
+    utcnow,
+)
 from app.domains.auth import otp
 from app.domains.auth.models import ConsentRecord, ConsentType, RefreshToken, User
 from app.domains.auth.schemas import (
@@ -203,9 +209,11 @@ async def _active_user_for_code(db: AsyncSession, phone: str) -> User:
 
 
 # ------------------------------------------------------------------ tokens
-def _new_refresh_row(user: User, request: Request | None) -> tuple[RefreshToken, str]:
+def _new_refresh_row(
+    user: User, request: Request | None, raw: str | None = None
+) -> tuple[RefreshToken, str]:
     settings = get_settings()
-    raw = generate_refresh_token()
+    raw = raw or generate_refresh_token()
     row = RefreshToken(
         user_id=user.id,
         token_hash=hash_token(raw),
@@ -244,9 +252,11 @@ async def refresh_session(
 ) -> tuple[User, IssuedTokens]:
     """Rotate: revoke the presented refresh token and issue a new pair.
 
-    Presenting a token that was already rotated means it was copied (or the client
-    retried after a lost response). Either way, every session for that user is
-    revoked and they must log in again: the safe choice for health data.
+    The replacement is derived from the presented token (successor_refresh_token), so a
+    parallel refresh that lost the race, seconds later, gets that same replacement back
+    while it is still unused (issue #37). Otherwise, presenting a token that was already
+    rotated means it was copied: every session for that user is revoked and they must
+    log in again, the safe choice for health data.
     """
     row = await db.scalar(
         select(RefreshToken)
@@ -258,6 +268,12 @@ async def refresh_session(
 
     now = utcnow()
     if row.is_revoked:
+        replacement = await _unused_replacement(db, row, refresh_token, now)
+        if replacement is not None:
+            user = await db.get(User, row.user_id)
+            if user is not None and user.is_active:
+                await db.commit()  # nothing changed; ends the transaction and its row lock
+                return user, _issue(user, replacement)
         await _revoke_all(db, row.user_id, now)
         write_audit(
             db, action="auth.refresh_reuse", actor_id=row.user_id, entity_type="user",
@@ -277,10 +293,28 @@ async def refresh_session(
         raise UnauthorizedError("This account is not active.", code="account_disabled")
 
     row.revoked_at = now
-    new_row, raw = _new_refresh_row(user, request)
+    new_row, raw = _new_refresh_row(user, request, successor_refresh_token(refresh_token))
     db.add(new_row)
     await db.commit()
     return user, _issue(user, raw)
+
+
+async def _unused_replacement(
+    db: AsyncSession, row: RefreshToken, refresh_token: str, now: datetime
+) -> str | None:
+    """The token that replaced `row`, if it was rotated moments ago and is still unused.
+
+    None after the grace window, after logout or a revoke-all (no live replacement), or
+    once the replacement has itself been used: those still count as reuse.
+    """
+    grace = get_settings().REFRESH_REUSE_GRACE_SECONDS
+    if row.revoked_at is None or row.revoked_at < now - timedelta(seconds=grace):
+        return None
+    raw = successor_refresh_token(refresh_token)
+    child = await db.scalar(select(RefreshToken).where(RefreshToken.token_hash == hash_token(raw)))
+    if child is None or child.is_revoked or child.expires_at <= now:
+        return None
+    return raw
 
 
 async def logout(db: AsyncSession, refresh_token: str, request: Request | None = None) -> None:

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import secrets
@@ -105,6 +106,19 @@ def decode_access_token(token: str, *, settings: Settings | None = None) -> Acce
 def generate_refresh_token() -> str:
     """64 characters of URL-safe randomness (384 bits)."""
     return secrets.token_urlsafe(48)
+
+
+def successor_refresh_token(token: str) -> str:
+    """The token that replaces `token` when it is rotated: an HMAC of it under SECRET_KEY.
+
+    Deterministic, so a parallel refresh with the same token (another server instance that
+    lost the race) can recompute the replacement instead of looking like theft (issue #37).
+    Unpredictable without both the old token and SECRET_KEY. Same length and alphabet as
+    generate_refresh_token().
+    """
+    key = get_settings().SECRET_KEY.get_secret_value().encode()
+    digest = hmac.new(key, b"carekin-refresh-successor:" + token.encode(), hashlib.sha384).digest()
+    return base64.urlsafe_b64encode(digest).decode()
 
 
 def hash_token(token: str) -> str:

@@ -4,6 +4,7 @@ Done-when from the plan: a new user registers by phone, verifies the OTP,
 consents and sees /auth/me. Covers token expiry and refresh.
 """
 
+import asyncio
 from datetime import timedelta
 
 import pytest
@@ -320,11 +321,20 @@ async def test_refresh_rotates_tokens(api, latest_code, db):
     assert tokens["refresh_token"] not in stored
 
 
+async def _age_rotation(db, raw: str, seconds: int) -> None:
+    """Pretend the token was rotated `seconds` ago."""
+    row = await db.scalar(select(RefreshToken).where(RefreshToken.token_hash == hash_token(raw)))
+    row.revoked_at = row.revoked_at - timedelta(seconds=seconds)
+    await db.commit()
+
+
 async def test_refresh_reuse_revokes_every_session(api, latest_code, db):
     tokens = await signup(api, latest_code)
     rotated = (await api.post("/auth/refresh", json={"refresh_token": tokens["refresh_token"]})).json()
+    grace = get_settings().REFRESH_REUSE_GRACE_SECONDS
+    await _age_rotation(db, tokens["refresh_token"], grace + 1)
 
-    # Replaying the old token: treated as theft.
+    # Replaying the old token after the grace window: treated as theft.
     r = await api.post("/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
     assert r.status_code == 401
     assert r.json()["error"]["code"] == "refresh_reused"
@@ -335,6 +345,45 @@ async def test_refresh_reuse_revokes_every_session(api, latest_code, db):
         select(func.count()).select_from(RefreshToken).where(RefreshToken.revoked_at.is_(None))
     )
     assert active == 0
+
+
+async def test_parallel_refreshes_get_the_same_new_token(api, latest_code, db):
+    """#37: on Vercel, requests that find the access token expired at the same moment
+    land on different instances and each refresh with the same token. That is not theft."""
+    tokens = await signup(api, latest_code)
+    body = {"refresh_token": tokens["refresh_token"]}
+    results = await asyncio.gather(*(api.post("/auth/refresh", json=body) for _ in range(3)))
+    assert [r.status_code for r in results] == [200, 200, 200]
+    assert len({r.json()["refresh_token"] for r in results}) == 1
+    new = results[0].json()["refresh_token"]
+    for r in results:
+        me = await api.get("/auth/me", headers=bearer(r.json()["access_token"]))
+        assert me.status_code == 200
+    # One active session, and it keeps working.
+    active = await db.scalar(
+        select(func.count()).select_from(RefreshToken).where(RefreshToken.revoked_at.is_(None))
+    )
+    assert active == 1
+    assert (await api.post("/auth/refresh", json={"refresh_token": new})).status_code == 200
+
+
+async def test_reuse_within_grace_after_the_new_token_was_used_is_theft(api, latest_code, db):
+    """The grace only hands back a replacement that is still unused."""
+    tokens = await signup(api, latest_code)
+    r = await api.post("/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
+    r = await api.post("/auth/refresh", json={"refresh_token": r.json()["refresh_token"]})
+    assert r.status_code == 200
+    r = await api.post("/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
+    assert r.status_code == 401
+    assert r.json()["error"]["code"] == "refresh_reused"
+
+
+async def test_reuse_after_logout_is_still_theft(api, latest_code):
+    tokens = await signup(api, latest_code)
+    await api.post("/auth/logout", json={"refresh_token": tokens["refresh_token"]})
+    r = await api.post("/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
+    assert r.status_code == 401
+    assert r.json()["error"]["code"] == "refresh_reused"
 
 
 async def test_expired_refresh_token(api, latest_code, db):

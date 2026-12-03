@@ -340,6 +340,7 @@ export type EscrowStatus = "pending" | "held" | "on_hold_dispute" | "released" |
 export interface Payment {
   id: string;
   booking_id: string;
+  payer_id: string;
   gateway: "paystack" | "stripe";
   reference: string;
   amount_minor: number;

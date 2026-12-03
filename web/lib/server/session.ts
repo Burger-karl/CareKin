@@ -26,8 +26,10 @@ export function clearSessionCookies(res: NextResponse) {
   res.cookies.set(REFRESH_COOKIE, "", { path: "/", maxAge: 0 });
 }
 
-// A refresh token works exactly once, and reusing it ends every session of that user.
-// Parallel requests that find the access token expired must therefore share one refresh.
+// A refresh token works once; reusing it later ends every session of that user. Parallel
+// requests that find the access token expired share one refresh here, within this instance.
+// Across serverless instances the API covers it: a token presented again within
+// REFRESH_REUSE_GRACE_SECONDS of its rotation gets the same replacement back (issue #37).
 // The result is kept briefly so requests that already carry the old cookie get the new pair.
 const inflight = new Map<string, Promise<TokenOut | null>>();
 const RECENT_MS = 30_000;

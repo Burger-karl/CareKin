@@ -10,7 +10,8 @@ import { Card } from "@/components/ui/card";
 import { api, errorMessage } from "@/lib/api/client";
 import { keys } from "@/lib/api/queries";
 import { CONTACT, CONTACT_MAILTO, CONTACT_TEL } from "@/lib/contact";
-import type { BookingMoney, PaymentVerify } from "@/lib/types";
+import { pickReturnedPayment } from "@/lib/payment-return";
+import type { BookingMoney, Me, PaymentVerify } from "@/lib/types";
 
 type View = { kind: "checking" } | { kind: "error"; message: string } | { kind: "done"; outcome: PaymentVerify["outcome"] };
 
@@ -25,7 +26,9 @@ const COPY: Record<PaymentVerify["outcome"], { icon: "ok" | "wait" | "bad"; titl
 
 /** Where Paystack or Stripe sends people back to. Confirms the payment with the server. */
 export function PaymentReturn() {
-  const bookingId = useSearchParams().get("booking");
+  const params = useSearchParams();
+  const bookingId = params.get("booking");
+  const reference = params.get("reference");
   const qc = useQueryClient();
   const [view, setView] = useState<View>({ kind: "checking" });
   const tries = useRef(0);
@@ -40,10 +43,13 @@ export function PaymentReturn() {
 
     async function check() {
       try {
-        const money = await api<BookingMoney>(`bookings/${bookingId}/escrow`);
-        const latest = [...money.payments].sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at))[0];
-        if (!latest) throw new Error("We couldn't find your payment.");
-        const r = await api<PaymentVerify>(`payments/${latest.id}/verify`, { body: {} });
+        const [money, me] = await Promise.all([
+          api<BookingMoney>(`bookings/${bookingId}/escrow`),
+          qc.ensureQueryData({ queryKey: keys.me, queryFn: () => api<Me>("auth/me") }),
+        ]);
+        const mine = pickReturnedPayment(money.payments, { reference, payerId: me.id });
+        if (!mine) throw new Error("We couldn't find your payment.");
+        const r = await api<PaymentVerify>(`payments/${mine.id}/verify`, { body: {} });
         if (stop) return;
         setView({ kind: "done", outcome: r.outcome });
         void qc.invalidateQueries({ queryKey: keys.booking(bookingId!) });
@@ -60,7 +66,7 @@ export function PaymentReturn() {
       stop = true;
       clearTimeout(timer);
     };
-  }, [bookingId, qc]);
+  }, [bookingId, reference, qc]);
 
   const copy = view.kind === "done" ? COPY[view.outcome] : null;
   const Icon = copy?.icon === "ok" ? CircleCheck : copy?.icon === "bad" || view.kind === "error" ? CircleAlert : Clock;

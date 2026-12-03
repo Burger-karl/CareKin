@@ -114,6 +114,16 @@ async def test_hold_reuses_open_checkout_without_a_key(api, db, world, mocks):
     assert len(await payments_for(db, world.booking_id)) == 1
 
 
+async def test_hold_with_a_new_key_per_tap_reuses_the_open_checkout(api, db, world, mocks):
+    """The web Pay button sends a new key on every tap (#41). That must not charge twice."""
+    first = await hold(api, world.booking_id, world.patient, key="tap-aaaaaaaa")
+    second = await hold(api, world.booking_id, world.patient, key="tap-bbbbbbbb")
+    assert second.status_code == 200 and second.json()["reused"] is True
+    assert second.json()["payment"]["id"] == first.json()["payment"]["id"]
+    assert second.json()["authorization_url"] == first.json()["authorization_url"]
+    assert len(mocks.paystack.initialized) == 1
+
+
 async def test_idempotency_key_reused_for_another_gateway_is_refused(api, world):
     await hold(api, world.booking_id, world.patient, key="same-key-123")
     response = await hold(

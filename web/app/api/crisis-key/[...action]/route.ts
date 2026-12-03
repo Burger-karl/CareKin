@@ -12,6 +12,7 @@ import {
   setSessionCookies,
   type TokenOut,
 } from "@/lib/server/session";
+import { clientIpHeaders } from "@/lib/server/client-ip";
 
 export const dynamic = "force-dynamic";
 
@@ -29,11 +30,9 @@ export const dynamic = "force-dynamic";
  */
 
 async function call(path: string, init: { method: string; key?: string; bearer?: string; body?: unknown; req: NextRequest }) {
-  const headers: Record<string, string> = { "content-type": "application/json" };
+  const headers: Record<string, string> = { "content-type": "application/json", ...clientIpHeaders(init.req.headers) };
   if (init.key) headers["x-crisis-key"] = init.key;
   if (init.bearer) headers.authorization = `Bearer ${init.bearer}`;
-  const fwd = init.req.headers.get("x-forwarded-for");
-  if (fwd) headers["x-forwarded-for"] = fwd;
   const send = () =>
     fetch(`${API_URL}/crisis/${path}`, {
       method: init.method,

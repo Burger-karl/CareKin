@@ -285,6 +285,20 @@ async def get_booking_access(
     return BookingAccess(booking, "patient_side", actor.user_id, patient)
 
 
+async def _lock_booking(db: AsyncSession, booking_id: uuid.UUID) -> Booking:
+    """Lock the booking row and reload it, so a status check sees the latest commit.
+
+    Every status change goes through this before it checks the status. Without the
+    lock, two changes (a cancel and the payment webhook, say) can both read the old
+    status and the later commit wins (issue #35). populate_existing reloads an instance
+    already in the session: a plain get would hand back the stale one.
+    """
+    booking = await db.get(Booking, booking_id, with_for_update=True, populate_existing=True)
+    if booking is None:
+        raise BookingNotFound("Booking not found")
+    return booking
+
+
 def _require_caregiver(access: BookingAccess) -> None:
     if access.role != "caregiver":
         raise BookingAccessDenied("Only the booked caregiver can do this")
@@ -678,7 +692,7 @@ async def accept_booking(
 ) -> BookingRead:
     access = await get_booking_access(db, actor, booking_id)
     _require_caregiver(access)
-    booking = access.booking
+    booking = await _lock_booking(db, booking_id)
     _require_status(booking, BookingStatus.REQUESTED)
     if booking.starts_at <= _now():
         raise BookingRuleViolation("This booking's start time has passed")
@@ -707,7 +721,7 @@ async def decline_booking(
 ) -> BookingRead:
     access = await get_booking_access(db, actor, booking_id)
     _require_caregiver(access)
-    booking = access.booking
+    booking = await _lock_booking(db, booking_id)
     _require_status(booking, BookingStatus.REQUESTED)
     booking.status = BookingStatus.DECLINED
     await cancel_open_shifts(db, booking.id)
@@ -729,13 +743,13 @@ async def cancel_booking(
     access = await get_booking_access(db, actor, booking_id)
     if access.role != "caregiver":
         _require_manage(access)
+    booking = await _lock_booking(db, booking_id)
     _require_status(
-        access.booking,
+        booking,
         BookingStatus.PENDING_GUARDIAN,
         BookingStatus.REQUESTED,
         BookingStatus.ACCEPTED,
     )
-    booking = access.booking
     previous = booking.status
     booking.status = BookingStatus.CANCELLED
     await cancel_open_shifts(db, booking.id)
@@ -769,9 +783,7 @@ async def cancel_booking(
 # Called by other domains inside their own transaction. They commit.
 async def mark_paid(db: AsyncSession, booking_id: uuid.UUID) -> Booking:
     """Payments domain: the payment succeeded and funds are held in escrow."""
-    booking = await db.get(Booking, booking_id, with_for_update=True)
-    if booking is None:
-        raise BookingNotFound("Booking not found")
+    booking = await _lock_booking(db, booking_id)
     _require_status(booking, BookingStatus.ACCEPTED)
     booking.status = BookingStatus.PAID
     _audit(db, None, "booking.paid", "booking", booking.id)
@@ -782,9 +794,7 @@ async def mark_disputed(
     db: AsyncSession, booking_id: uuid.UUID, actor: Actor | None = None
 ) -> Booking:
     """Trust domain: a dispute was raised, so escrow must be held (TS-5)."""
-    booking = await db.get(Booking, booking_id, with_for_update=True)
-    if booking is None:
-        raise BookingNotFound("Booking not found")
+    booking = await _lock_booking(db, booking_id)
     _require_status(booking, BookingStatus.PAID, BookingStatus.IN_PROGRESS, BookingStatus.COMPLETED)
     previous = booking.status
     booking.status = BookingStatus.DISPUTED
@@ -796,9 +806,7 @@ async def end_dispute(
     db: AsyncSession, booking_id: uuid.UUID, restore_to: BookingStatus, actor: Actor | None = None
 ) -> Booking:
     """Trust domain: the last open dispute closed, so the booking goes back to where it was."""
-    booking = await db.get(Booking, booking_id, with_for_update=True)
-    if booking is None:
-        raise BookingNotFound("Booking not found")
+    booking = await _lock_booking(db, booking_id)
     _require_status(booking, BookingStatus.DISPUTED)
     if restore_to not in (BookingStatus.PAID, BookingStatus.IN_PROGRESS, BookingStatus.COMPLETED):
         raise InvalidBookingStatus(f"A dispute can't end in {restore_to.value}")
@@ -815,9 +823,7 @@ async def mark_refunded(
     A completed booking keeps its status (the care happened; ops refunded anyway). Any
     other booking still open for care is cancelled, with its open shifts.
     """
-    booking = await db.get(Booking, booking_id, with_for_update=True)
-    if booking is None:
-        raise BookingNotFound("Booking not found")
+    booking = await _lock_booking(db, booking_id)
     if booking.status in (
         BookingStatus.ACCEPTED,
         BookingStatus.PAID,
@@ -897,7 +903,7 @@ async def decide_guardian_approval(
         )
     if guardian is None or not guardian.can_approve_caregivers:
         raise BookingAccessDenied("Only a guardian allowed to approve caregivers can do this")
-    booking = access.booking
+    booking = await _lock_booking(db, booking_id)
     _require_status(booking, BookingStatus.PENDING_GUARDIAN)
     approval = GuardianApproval(
         booking_id=booking.id,
@@ -977,7 +983,7 @@ async def record_check_in(
     """BK-3: GPS check-in or check-out. Offline replays return the original record."""
     access = await get_booking_access(db, actor, booking_id)
     _require_caregiver(access)
-    booking = access.booking
+    booking = await _lock_booking(db, booking_id)
     shift = await _get_shift(db, booking_id, shift_id)
 
     async def _existing() -> CheckIn | None:

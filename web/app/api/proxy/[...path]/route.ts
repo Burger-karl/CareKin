@@ -9,11 +9,13 @@ import {
   setSessionCookies,
   type TokenOut,
 } from "@/lib/server/session";
+import { clientIpHeaders } from "@/lib/server/client-ip";
+import { upstreamPath } from "@/lib/server/proxy-path";
 
 export const dynamic = "force-dynamic";
 
 // The browser only talks to this proxy. Tokens stay in httpOnly cookies and are attached here.
-const BLOCKED = [/^payments\/webhooks\//, /^auth\/(?!me$|consent$)/];
+// Blocked paths and safe path building: lib/server/proxy-path.ts.
 
 const FORWARD_REQUEST_HEADERS = ["content-type", "accept", "idempotency-key", "accept-language"];
 const FORWARD_RESPONSE_HEADERS = [
@@ -33,15 +35,14 @@ async function call(req: NextRequest, url: string, body: ArrayBuffer | undefined
     const v = req.headers.get(h);
     if (v) headers.set(h, v);
   }
-  const fwd = req.headers.get("x-forwarded-for");
-  if (fwd) headers.set("x-forwarded-for", fwd);
+  for (const [k, v] of Object.entries(clientIpHeaders(req.headers))) headers.set(k, v);
   if (access) headers.set("authorization", `Bearer ${access}`);
   return fetch(url, { method: req.method, headers, body, cache: "no-store", redirect: "manual" });
 }
 
 async function handle(req: NextRequest, { params }: { params: { path: string[] } }) {
-  const path = params.path.join("/");
-  if (BLOCKED.some((re) => re.test(path))) {
+  const path = upstreamPath(params.path);
+  if (path === null) {
     return errorResponse(404, "not_found", "Not found.");
   }
 

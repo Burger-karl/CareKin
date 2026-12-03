@@ -50,4 +50,12 @@ jobs:
           alembic upgrade head
           alembic check
           alembic downgrade base
+      - name: Two containers migrating at once take turns (#42)
+        run: |
+          alembic upgrade head & first=$!
+          alembic upgrade head & second=$!
+          wait $first
+          wait $second
+          alembic check
+          alembic downgrade base
       - run: pytest
