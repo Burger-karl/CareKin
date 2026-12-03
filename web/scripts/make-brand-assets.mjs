@@ -1,4 +1,5 @@
-// Builds the logo files the web app uses from the source logo (public/images/carekin.jpeg).
+// Builds the logo files the web app uses from the source logo (scripts/assets/carekin.jpeg,
+// kept out of public/ so it isn't shipped or served).
 // The off-white background is made transparent by filling in from the edges, so the white
 // heart inside the mark (which the background can't reach) stays white.
 //
@@ -10,7 +11,7 @@ import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const SOURCE = `${root}/public/images/carekin.jpeg`;
+const SOURCE = `${root}/scripts/assets/carekin.jpeg`;
 
 const { data, info } = await sharp(SOURCE).removeAlpha().raw().toBuffer({ resolveWithObject: true });
 const { width: W, height: H } = info;
