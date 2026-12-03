@@ -17,7 +17,9 @@ SECRET = "s" * 40
 PROXY_ADDR = "10.0.0.5"
 
 
-def _request(headers: dict[str, str] | None = None, client: tuple[str, int] | None = (PROXY_ADDR, 4000)) -> Request:
+def _request(
+    headers: dict[str, str] | None = None, client: tuple[str, int] | None = (PROXY_ADDR, 4000)
+) -> Request:
     scope = {
         "type": "http",
         "method": "POST",
