@@ -12,7 +12,7 @@ from logging.config import fileConfig
 
 from alembic import context
 from geoalchemy2 import alembic_helpers
-from sqlalchemy import pool
+from sqlalchemy import pool, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -63,9 +63,19 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+# Every API container runs `alembic upgrade head` on start (see the Dockerfile), so two
+# replicas, or a deploy overlapping a running one, can migrate at the same moment (issue
+# #42). This advisory lock makes them take turns. It is taken inside the migration
+# transaction and released on commit: a second runner waits, then reads the version table
+# after the first has committed, finds nothing to do, and exits cleanly.
+# Arbitrary fixed key ("CKmigrat" as a 64-bit int); the app's own locks are derived from UUIDs.
+MIGRATION_LOCK_KEY = int.from_bytes(b"CKmigrat", "big", signed=True)
+
+
 def _run_sync(connection: Connection) -> None:
     _configure(connection=connection)
     with context.begin_transaction():
+        connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": MIGRATION_LOCK_KEY})
         context.run_migrations()
 
 
