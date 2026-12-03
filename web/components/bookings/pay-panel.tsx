@@ -1,7 +1,6 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useRef } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Globe2, Lock } from "lucide-react";
 import { toast } from "sonner";
@@ -9,7 +8,8 @@ import { CurrencyPicker, Estimate, EstimateNote } from "@/components/fx/estimate
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { api, errorMessage } from "@/lib/api/client";
-import { formatMoney, newId } from "@/lib/utils";
+import { escrowHoldRequest } from "@/lib/escrow-hold";
+import { formatMoney } from "@/lib/utils";
 import type { Booking, Checkout } from "@/lib/types";
 
 /**
@@ -18,17 +18,9 @@ import type { Booking, Checkout } from "@/lib/types";
  */
 export function PayPanel({ booking }: { booking: Booking }) {
   const router = useRouter();
-  // One key per tap on "Pay", reused if that same tap is retried.
-  const key = useRef<string | null>(null);
 
   const pay = useMutation({
-    mutationFn: () => {
-      key.current ??= newId();
-      return api<Checkout>(`bookings/${booking.id}/escrow/hold`, {
-        body: { gateway: "paystack" },
-        headers: { "Idempotency-Key": key.current },
-      });
-    },
+    mutationFn: () => api<Checkout>(`bookings/${booking.id}/escrow/hold`, escrowHoldRequest()),
     onSuccess: (c) => {
       if (c.authorization_url) {
         // The mock gateway hands back a ".invalid" address, which can never open. Skip the checkout page and
@@ -43,10 +35,7 @@ export function PayPanel({ booking }: { booking: Booking }) {
         toast.message("This payment is already being processed.");
       }
     },
-    onError: (e) => {
-      key.current = null;
-      toast.error(errorMessage(e));
-    },
+    onError: (e) => toast.error(errorMessage(e)),
   });
 
   return (
