@@ -17,6 +17,7 @@ Never put health data, OTP codes or tokens in `metadata`.
 
 from __future__ import annotations
 
+import hmac
 import ipaddress
 import uuid
 from datetime import datetime
@@ -28,6 +29,7 @@ from sqlalchemy.dialects.postgresql import INET, JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.config import Settings, get_settings
 from app.database import Base
 
 if TYPE_CHECKING:
@@ -57,17 +59,43 @@ class AuditLog(Base):
     actor: Mapped[User | None] = relationship("User", lazy="raise", foreign_keys=[actor_id])
 
 
-def client_ip(request: Request | None) -> str | None:
-    """The caller's IP. Behind a proxy, run uvicorn with --proxy-headers so this is real."""
-    if request is None or request.client is None:
+# Set by the web app's server-side proxy (web/lib/server/client-ip.ts).
+PROXY_CLIENT_IP_HEADER = "x-carekin-client-ip"
+PROXY_SECRET_HEADER = "x-carekin-proxy-secret"
+
+
+def _valid_ip(value: str | None) -> str | None:
+    if not value:
         return None
-    host = request.client.host
-    # The test client reports "testclient", which is not a valid inet value.
     try:
-        ipaddress.ip_address(host)
+        return str(ipaddress.ip_address(value.strip()))
     except ValueError:
         return None
-    return host
+
+
+def client_ip(request: Request | None, settings: Settings | None = None) -> str | None:
+    """The caller's IP, for per-IP limits and audit rows.
+
+    Browser traffic reaches the API only through the web app's proxy, so the socket
+    address is the proxy's for every visitor. The proxy sends the visitor's IP in
+    X-CareKin-Client-IP together with PROXY_SHARED_SECRET. That header is trusted only
+    when the secret matches, so no other caller can pick an IP to dodge the limits.
+    X-Forwarded-For is never trusted here: anyone can set it.
+    """
+    if request is None:
+        return None
+    settings = settings or get_settings()
+    secret = settings.PROXY_SHARED_SECRET
+    if secret is not None:
+        sent = request.headers.get(PROXY_SECRET_HEADER, "")
+        if sent and hmac.compare_digest(sent.encode(), secret.get_secret_value().encode()):
+            forwarded = _valid_ip(request.headers.get(PROXY_CLIENT_IP_HEADER))
+            if forwarded:
+                return forwarded
+    if request.client is None:
+        return None
+    # The test client reports "testclient", which is not a valid inet value.
+    return _valid_ip(request.client.host)
 
 
 def write_audit(

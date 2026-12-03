@@ -7,6 +7,7 @@ import {
   setSessionCookies,
   type TokenOut,
 } from "@/lib/server/session";
+import { clientIpHeaders } from "@/lib/server/client-ip";
 
 export const dynamic = "force-dynamic";
 
@@ -15,9 +16,7 @@ const PASSTHROUGH = new Set(["register", "otp/send"]);
 const SIGN_IN = new Set(["otp/verify", "login"]);
 
 async function post(path: string, body: unknown, req: NextRequest) {
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  const fwd = req.headers.get("x-forwarded-for");
-  if (fwd) headers["x-forwarded-for"] = fwd;
+  const headers: Record<string, string> = { "content-type": "application/json", ...clientIpHeaders(req.headers) };
   const send = () =>
     fetch(`${API_URL}/auth/${path}`, {
       method: "POST",

@@ -9,6 +9,7 @@ import {
   setSessionCookies,
   type TokenOut,
 } from "@/lib/server/session";
+import { clientIpHeaders } from "@/lib/server/client-ip";
 
 export const dynamic = "force-dynamic";
 
@@ -33,8 +34,7 @@ async function call(req: NextRequest, url: string, body: ArrayBuffer | undefined
     const v = req.headers.get(h);
     if (v) headers.set(h, v);
   }
-  const fwd = req.headers.get("x-forwarded-for");
-  if (fwd) headers.set("x-forwarded-for", fwd);
+  for (const [k, v] of Object.entries(clientIpHeaders(req.headers))) headers.set(k, v);
   if (access) headers.set("authorization", `Bearer ${access}`);
   return fetch(url, { method: req.method, headers, body, cache: "no-store", redirect: "manual" });
 }

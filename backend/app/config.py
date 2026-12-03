@@ -86,6 +86,11 @@ class Settings(BaseSettings):
     OTP_RESEND_COOLDOWN_SECONDS: int = Field(default=60, ge=0)  # per phone
     OTP_MAX_SENDS_PER_HOUR: int = Field(default=5, ge=1)  # per phone
     OTP_MAX_SENDS_PER_IP_PER_HOUR: int = Field(default=30, ge=1)  # per client IP
+    # Shared with the web app's server-side proxy, which sends each visitor's IP with it
+    # (X-CareKin-Client-IP). Without it every web visitor counts as the proxy's single IP
+    # for per-IP limits. Same value as PROXY_SHARED_SECRET in the web app's environment.
+    # Generate: python -c "import secrets; print(secrets.token_urlsafe(32))"
+    PROXY_SHARED_SECRET: SecretStr | None = None
     # Version of the terms / privacy policy users consent to (ON-2). Bump it when the
     # policy changes; /auth/me then reports which consents need to be given again.
     CONSENT_POLICY_VERSION: str = "2026-10-v1"
@@ -300,6 +305,13 @@ class Settings(BaseSettings):
             problems.append(f"SECRET_KEY must be at least {MIN_SECRET_KEY_LENGTH} characters")
         if self.FIELD_ENCRYPTION_KEY is None:
             problems.append("FIELD_ENCRYPTION_KEY is required to encrypt health data")
+        if (
+            self.PROXY_SHARED_SECRET is not None
+            and len(self.PROXY_SHARED_SECRET.get_secret_value()) < MIN_SECRET_KEY_LENGTH
+        ):
+            problems.append(
+                f"PROXY_SHARED_SECRET must be at least {MIN_SECRET_KEY_LENGTH} characters"
+            )
         if self.DEBUG:
             problems.append("DEBUG must be false")
         if "*" in self.CORS_ORIGINS:
