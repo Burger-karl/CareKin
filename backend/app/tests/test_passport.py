@@ -17,7 +17,8 @@ from app.core import encryption
 from app.core.audit import AuditLog
 from app.core.permissions import UserRole
 from app.domains.auth.models import ConsentRecord, ConsentType, User
-from app.domains.facilities.models import Facility
+from app.domains.facilities import service as facility_service
+from app.domains.facilities.models import Facility, VerificationStatus
 from app.domains.passport import export as pdf
 from app.domains.passport.models import PassportEntry, PassportEntryType, PassportShare
 from app.domains.patients.models import CareProfile, Patient
@@ -418,6 +419,37 @@ async def test_only_verified_facilities(api, w):
         headers=auth(w.me),
     )
     assert missing.status_code == 404
+
+
+@pytest.mark.parametrize("status", [VerificationStatus.REJECTED, VerificationStatus.PENDING])
+async def test_facility_that_loses_verification_loses_its_shares(api, db, w, status):
+    """Issue #39: verification is checked on every read, not only when the share is made."""
+    await add(api, w, kind="visit")
+    assert (await share(api, w)).status_code == 201
+    passport = f"/passport/{w.patient.id}"
+    assert (await api.get(passport, headers=auth(w.admin))).status_code == 200
+
+    await facility_service.set_facility_verification(db, w.hospital.id, status)
+
+    for path in ("", "/export"):
+        response = await api.get(f"{passport}{path}", headers=auth(w.admin))
+        assert response.status_code == 404, response.text
+    received = await api.get("/passport/shares/received", headers=auth(w.admin))
+    assert received.status_code == 200 and received.json() == []
+
+
+async def test_facility_verified_again_gets_its_unexpired_shares_back(api, db, w):
+    """The share is hidden, not deleted, so it works again after ops re-verifies."""
+    created = (await share(api, w)).json()
+    await facility_service.set_facility_verification(db, w.hospital.id, VerificationStatus.REJECTED)
+    assert (await api.get(f"/passport/{w.patient.id}", headers=auth(w.admin))).status_code == 404
+
+    await facility_service.set_facility_verification(db, w.hospital.id, VerificationStatus.VERIFIED)
+
+    response = await api.get(f"/passport/{w.patient.id}", headers=auth(w.admin))
+    assert response.status_code == 200 and response.json()["access"]["share_id"] == created["id"]
+    received = (await api.get("/passport/shares/received", headers=auth(w.admin))).json()
+    assert [r["share_id"] for r in received] == [created["id"]]
 
 
 async def test_one_active_share_per_facility_and_resharing_after_revoke(api, w):

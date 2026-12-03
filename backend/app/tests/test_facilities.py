@@ -182,6 +182,38 @@ async def test_manage_missing_facility_is_404(api, db):
         assert r.status_code == 404, r.text
 
 
+@pytest.mark.parametrize(
+    "change",
+    [{"name": "Lagos University Teaching Hospital"}, {"phone_number": "+2348099999999"}],
+)
+async def test_identity_change_sends_verified_facility_back_to_pending(api, db, change):
+    """A verified facility that changes who it says it is must be checked again (issue #36)."""
+    owner, _ = await make_user(db, UserRole.FACILITY_ADMIN)
+    facility_id = (await register(api, owner))["id"]
+    await service.set_facility_verification(db, uuid.UUID(facility_id), VerificationStatus.VERIFIED)
+
+    r = await api.patch(f"/facilities/{facility_id}", json=change, headers=owner)
+
+    assert r.status_code == 200, r.text
+    assert r.json()["verification_status"] == "pending"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"name": FACILITY["name"]}, {"phone_number": FACILITY["phone_number"]}],
+)
+async def test_same_identity_keeps_facility_verified(api, db, change):
+    """Sending the current name or phone back must not cost the facility its status."""
+    owner, _ = await make_user(db, UserRole.FACILITY_ADMIN)
+    facility_id = (await register(api, owner))["id"]
+    await service.set_facility_verification(db, uuid.UUID(facility_id), VerificationStatus.VERIFIED)
+
+    r = await api.patch(f"/facilities/{facility_id}", json=change, headers=owner)
+
+    assert r.status_code == 200, r.text
+    assert r.json()["verification_status"] == "verified"
+
+
 async def test_owner_manages_services(api, db):
     owner, _ = await make_user(db, UserRole.FACILITY_ADMIN)
     facility_id = (await register(api, owner))["id"]
