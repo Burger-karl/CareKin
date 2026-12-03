@@ -15,6 +15,7 @@ from app.core.security import (
     hash_otp,
     hash_token,
     otp_matches,
+    successor_refresh_token,
 )
 
 
@@ -90,6 +91,16 @@ def test_refresh_tokens_are_random_and_hashed():
     a, b = generate_refresh_token(), generate_refresh_token()
     assert a != b and len(a) >= 60
     assert hash_token(a) != a and len(hash_token(a)) == 64
+
+
+def test_successor_refresh_token_is_stable_and_unguessable():
+    """#37: a parallel refresh recomputes the same replacement; it looks like any other token."""
+    a, b = generate_refresh_token(), generate_refresh_token()
+    assert successor_refresh_token(a) == successor_refresh_token(a)
+    assert successor_refresh_token(a) != successor_refresh_token(b)
+    assert successor_refresh_token(a) not in (a, b)
+    assert len(successor_refresh_token(a)) == len(a) == 64
+    assert successor_refresh_token(a).replace("-", "").replace("_", "").isalnum()
 
 
 def test_otp_generation_and_matching():

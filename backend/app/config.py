@@ -80,6 +80,10 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=30, ge=1)
     REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=14, ge=1)
+    # A refresh token presented again this soon after it was rotated gets the same
+    # replacement back instead of ending every session: parallel requests on different
+    # serverless instances race to refresh with one token (issue #37). 0 turns it off.
+    REFRESH_REUSE_GRACE_SECONDS: int = Field(default=30, ge=0, le=300)
     OTP_EXPIRE_SECONDS: int = Field(default=300, ge=60)
     OTP_MAX_ATTEMPTS: int = Field(default=5, ge=1)  # wrong guesses before a code is burned
     OTP_LENGTH: int = Field(default=6, ge=4, le=8)
