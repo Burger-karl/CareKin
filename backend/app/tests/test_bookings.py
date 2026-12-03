@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import uuid
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, date, datetime, time, timedelta
 
 import httpx
@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import AuditLog
 from app.core.permissions import UserRole
+from app.database import SessionLocal
 from app.domains.auth.models import User
 from app.domains.bookings import service
 from app.domains.bookings.models import (
@@ -538,6 +539,59 @@ async def test_two_overlapping_requests_accepted_at_once_only_one_wins(api, db, 
         [(await booking_row(db, a["id"])).status, (await booking_row(db, b["id"])).status]
     )
     assert statuses == [BookingStatus.ACCEPTED, BookingStatus.REQUESTED]
+
+
+async def _race(
+    booking_id: uuid.UUID, first: BookingStatus, then: Callable[[AsyncSession], Awaitable[object]]
+) -> asyncio.Task:
+    """Issue #35. One session locks the booking and moves it to `first`, as the payment
+    webhook does. `then` starts meanwhile in a second session and must wait for that commit,
+    then see `first`, rather than act on the status it would have read without the lock."""
+    async with SessionLocal() as holder, SessionLocal() as other:
+        row = await holder.get(Booking, booking_id, with_for_update=True)
+        assert row is not None
+        row.status = first
+        await holder.flush()
+        # Load the old status into the second session first, so a plain get would reuse it.
+        await other.get(Booking, booking_id)
+        task = asyncio.create_task(then(other))
+        await asyncio.sleep(0.5)
+        assert not task.done(), "the second change should wait for the row lock"
+        await holder.commit()
+        await asyncio.wait([task])
+        return task
+
+
+async def test_cancel_racing_the_payment_webhook_does_not_undo_paid(db, cast) -> None:
+    booking = await make_booking(
+        db, patient_id=cast.patient.id, caregiver=cast.carer, booked_by=cast.patient_user.id
+    )
+    patient = service.Actor(user_id=cast.patient_user.id, role=cast.patient_user.role)
+    task = await _race(
+        booking.id,
+        BookingStatus.PAID,
+        lambda other: service.cancel_booking(other, patient, booking.id),
+    )
+    assert isinstance(task.exception(), service.InvalidBookingStatus)
+    assert (await booking_row(db, booking.id)).status is BookingStatus.PAID
+
+
+async def test_accept_racing_a_cancel_does_not_revive_the_booking(db, cast) -> None:
+    booking = await make_booking(
+        db,
+        patient_id=cast.patient.id,
+        caregiver=cast.carer,
+        booked_by=cast.patient_user.id,
+        status=BookingStatus.REQUESTED,
+    )
+    carer = service.Actor(user_id=cast.carer_user.id, role=cast.carer_user.role)
+    task = await _race(
+        booking.id,
+        BookingStatus.CANCELLED,
+        lambda other: service.accept_booking(other, carer, booking.id),
+    )
+    assert isinstance(task.exception(), service.InvalidBookingStatus)
+    assert (await booking_row(db, booking.id)).status is BookingStatus.CANCELLED
 
 
 async def test_cancelling_frees_the_caregivers_time(api, db, cast) -> None:
